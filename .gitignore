@@ -1,0 +1,7 @@
+# Build output (host + device)
+build/
+/miareader
+*.o
+*.d
+# Test library: large, copyrighted books and comics
+books/
