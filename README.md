@@ -1,10 +1,10 @@
-# MiaReader
+# NekoReader
 
 Is a new project created from scratch for [MiaUI OS](https://github.com/miaui-cfw/MiaUI-GPU-RG35XX).
 
-<img width="320" alt="captura" src="https://github.com/user-attachments/assets/841e4999-0813-4000-9db6-0677f085bed4" /> <img width="320" alt="captura" src="https://github.com/user-attachments/assets/cbdd68b6-c66d-4456-87ec-cf110be5698d" /> <img width="320" alt="captura" src="https://github.com/user-attachments/assets/d095a32a-197a-41f7-ab7a-d1574e85b128" />
+<img width="320" alt="captura" src="https://github.com/user-attachments/assets/83c1158b-2abd-40a1-ba40-b7aeda296e7d" /> <img width="320" alt="captura" src="https://github.com/user-attachments/assets/cbdd68b6-c66d-4456-87ec-cf110be5698d" /> <img width="320" alt="captura" src="https://github.com/user-attachments/assets/d095a32a-197a-41f7-ab7a-d1574e85b128" />
 
-MiaReader is a small e-book reader for MiaUI on the RG35XX. With MinUI-style menus, a distraction-free page, and low CPU use while reading. Inspired by [eReaderDS](https://github.com/casualducko/eReaderDS).
+NekoReader is a small e-book reader for MiaUI on the RG35XX. With MinUI-style menus, a distraction-free page, and low CPU use while reading. Inspired by [eReaderDS](https://github.com/casualducko/eReaderDS).
 
 ## Formats: 
 
@@ -15,6 +15,12 @@ MiaReader is a small e-book reader for MiaUI on the RG35XX. With MinUI-style men
 ### `.cyoa` gamebooks (with pictures)
 
 <img width="320" alt="captura" src="https://github.com/user-attachments/assets/39bbb66b-0e57-463c-ab7a-a54c5e830138" /> <img width="320" alt="captura" src="https://github.com/user-attachments/assets/fc4b7259-3927-48fe-a68c-1910916fbbe0" /> <img width="320" alt="captura" src="https://github.com/user-attachments/assets/3086c267-bced-4901-b201-ef42c6814c96" />
+
+A gamebook ("choose your own adventure") is a story where you decide what happens. Each page ends with a few choices, and each choice leads to a different page: open the door or run away, trust the stranger or not. Along the way you can pick up items that open new paths, find maps and notes that unlock as the story goes on, and reach one of several endings, some deadly and
+some victorious, each with its own screen, picture and sound. Your score and the victories you have found are kept, so you can play again and try another path.
+
+**You can write your own, right in the browser.**
+[eVenture Studio](https://miaui-cfw.github.io/eVenture/studio/) needs no installation: write a page, add its choices, and play it at once exactly as NekoReader shows it, then save the `.cyoa` and copy it to the console. The [eVenture project](https://github.com/miaui-cfw/eVenture) has the tutorial, the example books, the format and the tools to convert printed gamebooks.
 
 
 ### `.cbz` comics (JPEG, PNG, WebP, GIF, BMP pages).
@@ -31,11 +37,12 @@ What the program needs:
 |---|---|
 | Working directory | any (it finds `fonts/` and `themes/` next to the executable) |
 | Books | read from `/userdata/Media/Books` (sub-folders work). |
+| Where | `/userdata/Media/Apps/NekoReader.pak`: MinUI's main list shows it under **Media**, in Kids Mode too |
 | Libraries | system `libSDL2`, `libSDL2_ttf`, `libSDL2_image`, `libturbojpeg`, `libz`, and `libwebp.so.7` loaded at run time for WebP pages (all in the firmware) |
 
 ### What it writes, and when
 
-It writes `miareader.cfg`, in the pak folder: the settings and the reading positions of the last 64 books (for a comic, its page). Each gamebook keeps its adventure in its own file instead, `/userdata/Saves/CYOA/<book>.sav`.
+It writes `nekoreader.cfg`, in the pak folder: the settings and the reading positions of the last 64 books (for a comic, its page). Each gamebook keeps its adventure in its own file instead, `/userdata/Saves/CYOA/<book>.sav`.
 
 Page turns never write to the SD card. EPUB/ZIP chapters are inflated in RAM:
 there are no temporary files.
@@ -89,9 +96,23 @@ Hold POWER for 1 s, as in minarch to powering off and runs `shutdown`.
 
 
 **Gamebooks** (`.cyoa`):
-- A `.cyoa` is plain JSON, or a ZIP package with `book.json` plus the pictures its nodes name (`images/12.jpg`). A plain-JSON book finds its pictures relative to its own folder. More information about the format and books at eVenture Project.
+- A `.cyoa` is plain JSON, or a ZIP package with `book.json` plus the pictures its nodes name (`images/12.jpg`). A plain-JSON book finds its pictures relative to its own folder. More information about the format and books at the [eVenture project](https://github.com/miaui-cfw/eVenture).
 
 - Gamebook progress lives in `Saves/CYOA/<book>.sav`: the place, unlocked special pages, the run's decisions and path, the best score, the victories found and the marks. Sound can be switched off in Options (Sound); the audio device is only open while a gamebook is.
+- The save ends with a `check=` line, a signature of everything before it. A save edited by hand (or without the line) is ignored, as if the book had never been played.
+
+**NekoBit** (MinUI's companion) hears about a gamebook's milestones, as it does about RetroAchievements:
+- NekoReader reports facts to NekoBit's journal in `/tmp` (`nekobit_events.h`, in MinUI's `src/common`):
+  - every victory reached;
+  - the first death since the book was opened;
+  - a special page or an item the book has never given before.
+- It never computes XP or writes to the SD card for it. MinUI pays each milestone once, by its own ledger, when it starts again. Copying or renaming a book, editing its title or text, or deleting its save, earns nothing twice. A book is known by its structure (`book_fingerprint()`): the 4 story pages whose names hash lowest, with their events and where their choices lead.
+- An ending pays more for the decisions taken after reading their page, and nothing with fewer than 2 (it can still pay when reached again, reading). A page counts as read when it stayed on screen 0.12 s per word (at least 2 s, at most 25 s). A decision taken faster is skimmed.
+- Every report carries the book's size (`book_size()`: story pages and words). A book under 32 pages or 2,000 words is a draft and earns nothing; endings and the book's mastery earn in proportion up to 80 pages and 8,000 words (MinUI's rules, `NB_readerShare()`).
+- Nothing extra shows on screen: the event screen's trophy pill is the feedback, and NekoBit's banner in MinUI shows what it was worth.
+- The save's `read`, `seen` and `found` lines are this bookkeeping: decisions read in this run, special pages and items ever told to NekoBit.
+- On exit, only when something changed, NekoReader writes `Profile/shared/NekoBit/nekoreader.txt`: each gamebook in the library with its size, victories and how many its save has reached. NekoBit uses it to offer "find a new ending in …" missions only for books that still have endings to find. A book already listed isn't opened again unless it changed.
+- Desktop and test builds report to `/tmp/nekoreader-nekobit`, never the console's NekoBit.
 
 The menus are in English or Spanish, following MinUI's `Profile/language.conf`.
 

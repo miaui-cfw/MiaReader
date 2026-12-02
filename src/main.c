@@ -1,12 +1,12 @@
 /**
  * @file main.c
- * @brief MiaReader: library, reader, in-book menu and contents, settings,
+ * @brief NekoReader: library, reader, in-book menu and contents, settings,
  *        reading positions, the background page counter, input and the main loop.
  *
  * Battery: the loop only redraws when something changed. While a page is
  * being read nothing is drawn or uploaded and the loop sleeps between event
  * polls (SDL_Delay: SDL_WaitEventTimeout busy-polls ~1 kHz on this device's
- * video backend, a measured 2% idle CPU in MiaChess).
+ * video backend, a measured 2% idle CPU in NekoChess).
  *
  * SD card: settings and the reading positions of the last 64 books live in
  * memory and are written once, on exit (quit, power key, SIGTERM), and only
@@ -55,15 +55,21 @@
 #define BACKLIGHT_POWER  "/sys/class/backlight/backlight.2/bl_power"
 #endif
 
-#if defined(RG35XX) && !defined(MIAREADER_TEST)
-/* NekoBit's tmpfs state must reach the card before powering off, as api.c's PWR_powerOff()
-   does in every MinUI binary. Only the paths nekobit_store.h needs are defined here. */
+/* NekoBit, MinUI's companion: the journal gamebook milestones are reported to
+   (nekobit_events.h), and its tmpfs state, which must reach the card before powering off,
+   as api.c's PWR_powerOff() does in every MinUI binary (nekobit_store.h). Only the paths
+   those headers need are defined here. Desktop and test builds report to a scratch
+   folder: never to the console's real NekoBit. */
 #define __DEFINES_H__
 #define MAX_PATH 512
+#if defined(RG35XX) && !defined(NEKOREADER_TEST)
 #define SDCARD_PATH "/userdata"
-#define SHARED_USERDATA_PATH SDCARD_PATH "/Profile/shared"
-#include "nekobit_store.h"
+#else
+#define SDCARD_PATH "/tmp/nekoreader-sd"
+#define NB_TMP_DIR  "/tmp/nekoreader-nekobit"
 #endif
+#define SHARED_USERDATA_PATH SDCARD_PATH "/Profile/shared"
+#include "nekobit_events.h"
 
 /* ------------------------------------------------------------------ */
 /* strings (English / Spanish, from MinUI's language setting)           */
@@ -88,7 +94,7 @@ static const char *const strings_en[S_COUNT] = {
     "Pictures Paper", "Soft", "Medium", "Back to the story", "Restart Adventure",
     "You will lose the progress of this adventure.\nYour marks and endings found are kept.", "Back to the Adventure",
     "You Have Died", "Victory!", "%d", "Endings %d / %d  ·  %d", "Sound", "On", "Off",
-    "%d/%d · %d", "This book needs a newer MiaReader\n%s", "You got: %s", "You lost: %s", "Carrying: %s",
+    "%d/%d · %d", "This book needs a newer NekoReader\n%s", "You got: %s", "You lost: %s", "Carrying: %s",
 };
 static const char *const strings_es[S_COUNT] = {
     "ABRIR", "ATRÁS", "OK", "Continuar", "Índice", "Ir a la página", "Tamaño del texto", "Pequeño",
@@ -101,7 +107,7 @@ static const char *const strings_es[S_COUNT] = {
     "Papel de los dibujos", "Suave", "Medio", "Volver a la historia", "Reiniciar aventura",
     "Perderás el progreso de esta aventura.\nTus marcas y finales se conservan.", "Volver a la aventura",
     "Has muerto", "¡Victoria!", "%d", "Finales %d / %d  ·  %d", "Sonido", "Sí", "No",
-    "%d/%d · %d", "Este libro necesita un MiaReader más nuevo\n%s", "Has conseguido: %s", "Has perdido: %s", "Llevas: %s",
+    "%d/%d · %d", "Este libro necesita un NekoReader más nuevo\n%s", "Has conseguido: %s", "Has perdido: %s", "Llevas: %s",
 };
 static const char *const *strings = strings_en;
 
@@ -214,7 +220,7 @@ typedef struct {
 /**
  * A gamebook (eVenture) in progress: its place, as any book, plus the state of
  * the adventure itself (more of it, such as the character, belongs here too).
- * Each book has its own save file, Saves/CYOA/<book>.sav (not miareader.cfg).
+ * Each book has its own save file, Saves/CYOA/<book>.sav (not nekoreader.cfg).
  */
 typedef struct {
     BookPos book;
@@ -225,11 +231,14 @@ typedef struct {
     char    marks[2048];     /**< The reader's choice marks (they outlive runs): "node/choice/MARK_*", by ','. */
     char    path[2048];      /**< This run's decisions (the last CYOA_PATH_MAX): "node/choice", by ','. */
     char    items[CYOA_ITEMS_MAX]; /**< Items this run has ("give" / "take" events), names separated by ','. */
+    int     read;            /**< Decisions of this run taken after reading their page, not skimming it (NekoBit). */
+    char    seen[512];       /**< Special pages ever unlocked in this book (they outlive runs), names by ','. */
+    char    found[CYOA_ITEMS_MAX]; /**< Items ever found in this book (they outlive runs), names by ','. */
 } Adventure;
 
 #define CYOA_PATH_MAX 128 /**< Decisions of a run kept for the contents' trail (the latest). */
 
-/** Persistent settings (miareader.cfg). */
+/** Persistent settings (nekoreader.cfg). */
 static struct {
     char    theme[48];
     char    font[64];
@@ -249,7 +258,7 @@ static struct {
 } cfg = { "Nord", "Crimson Pro", 1, 1, 0, 0, 1, FIT_WIDTH, 0, 1, "", { { "", 0, 0, 0 } }, 0, { { "", 0 } }, 0 };
 
 static char base_dir[512];   /**< The pak (fonts/, themes/). */
-static char data_dir[600];   /**< Where miareader.cfg lives (the pak; MIAREADER_DATA overrides). */
+static char data_dir[600];   /**< Where nekoreader.cfg lives (the pak; NEKOREADER_DATA overrides). */
 static char books_dir[512];
 static char cfg_path[700];
 static char *cfg_loaded;     /**< File text as read: rewritten only if it changes. */
@@ -276,7 +285,7 @@ static char *cfg_to_text(void) {
     return t;
 }
 
-/** @brief Read miareader.cfg (no file = defaults; nothing is written until something changes). */
+/** @brief Read nekoreader.cfg (no file = defaults; nothing is written until something changes). */
 static void cfg_load(void) {
     FILE *f = fopen(cfg_path, "r");
     char line[1100];
@@ -320,7 +329,7 @@ static void cfg_load(void) {
     cfg_loaded = cfg_to_text();
 }
 
-/** @brief Write miareader.cfg, only if anything changed (one write, on exit). */
+/** @brief Write nekoreader.cfg, only if anything changed (one write, on exit). */
 static void cfg_save(void) {
     char *text = cfg_to_text();
     if (!text) return;
@@ -360,7 +369,7 @@ static void pos_store(const char *path, int chapter, long offset, int percent) {
 
 /* ---- gamebook saves: one file per book in Saves/CYOA ---- */
 
-#if defined(RG35XX) && !defined(MIAREADER_TEST)
+#if defined(RG35XX) && !defined(NEKOREADER_TEST)
 #define CYOA_SAVES_DIR SDCARD_PATH "/Saves/CYOA" /* MinUI's Saves/<system> */
 #endif
 
@@ -389,27 +398,54 @@ static int victory_endings(const Book *b) {
     return n;
 }
 
+#define ADV_FILE_MAX 16384 /**< A save is far smaller (its fields are bounded): more is not one of ours. */
+
+/**
+ * @brief A gamebook's save file, if it is genuine: its text up to its check line
+ *        ("check=%08x", book_save_check() of everything before it, always last).
+ * @return malloc'd text, or NULL when there is no save or its check is missing or wrong:
+ *         a save edited by hand counts as no save at all.
+ */
+static char *adv_read(const char *book_path) {
+    char path[1200];
+    adv_path(book_path, path, sizeof(path));
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char *t = malloc(ADV_FILE_MAX + 1);
+    size_t len = t ? fread(t, 1, ADV_FILE_MAX, f) : 0;
+    fclose(f);
+    if (!t) return NULL;
+    t[len] = '\0';
+    char *check = NULL;
+    for (char *p = strstr(t, "\ncheck="); p; p = strstr(p + 1, "\ncheck=")) check = p;
+    if (!check || (uint32_t)strtoul(check + 7, NULL, 16) != book_save_check(t, (size_t)(check + 1 - t))) {
+        SDL_Log("%s: check failed, ignored", path);
+        free(t);
+        return NULL;
+    }
+    check[1] = '\0';
+    return t;
+}
+
 /**
  * @brief A gamebook's progress for the library list, read from its save file:
  *        victory endings found / the book's total, and the full score (the best
  *        score of each victory found, added up), as the event screen's last row.
- * @return malloc'd text, or NULL when the book was never played.
+ * @return malloc'd text, or NULL when the book was never played (or its save isn't genuine).
  */
 static char *adv_progress(const char *book_path) {
-    char path[1200], line[2200];
-    adv_path(book_path, path, sizeof(path));
-    FILE *f = fopen(path, "r");
-    if (!f) return NULL;
-    int found = 0, total = -1, score = 0; /* saves older than the "endings" line: the score alone */
-    while (fgets(line, sizeof(line), f)) {
+    char *text = adv_read(book_path);
+    if (!text) return NULL;
+    int found = 0, total = -1, score = 0;
+    for (char *line = text; *line; line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != '\0')) {
         if (!strncmp(line, "endings=", 8)) total = atoi(line + 8);
         if (strncmp(line, "victories=", 10)) continue;
-        for (const char *p = strchr(line, ':'); p; p = strchr(p + 1, ':')) { /* node:score,... */
+        for (const char *p = line + 10; (p = strpbrk(p, ":\n")) && *p == ':'; p++) { /* node:score,... */
             found++;
             score += atoi(p + 1);
         }
     }
-    fclose(f);
+    free(text);
     char v[64];
     if (total >= 0) snprintf(v, sizeof(v), T(S_PROGRESS), found, total, score);
     else snprintf(v, sizeof(v), T(S_SCORE), score);
@@ -419,34 +455,40 @@ static char *adv_progress(const char *book_path) {
 
 /**
  * @brief An adventure as the text of its save file: the node by name (the book may
- *        be edited between readings), the place in it and the unlocked special pages.
- * @return malloc'd text.
+ *        be edited between readings), the place in it and the unlocked special pages,
+ *        signed with a last "check=" line (adv_read()).
+ * @return malloc'd text, or NULL.
  */
 static char *adv_to_text(const Book *b, const Adventure *a) {
     const char *node = book_node_name(b, a->book.chapter);
     size_t size = 1024 + sizeof(a->unlocked) + sizeof(a->victories) + sizeof(a->marks) + sizeof(a->path) +
-                  sizeof(a->items);
+                  sizeof(a->items) + sizeof(a->seen) + sizeof(a->found);
     char *t = malloc(size);
-    if (t)
-        snprintf(t, size, "node=%s\noffset=%ld\nunlocked=%s\ndecisions=%d\nbest=%d\nvictories=%s\nmarks=%s\nendings=%d\n"
-                 "path=%s\nitems=%s\n", node ? node : "", a->book.offset, a->unlocked, a->decisions, a->best,
-                 a->victories, a->marks, victory_endings(b), a->path, a->items);
+    if (!t) return NULL;
+    int n = snprintf(t, size, "node=%s\noffset=%ld\nunlocked=%s\ndecisions=%d\nbest=%d\nvictories=%s\nmarks=%s\n"
+                     "endings=%d\npath=%s\nitems=%s\nread=%d\nseen=%s\nfound=%s\n", node ? node : "", a->book.offset,
+                     a->unlocked, a->decisions, a->best, a->victories, a->marks, victory_endings(b), a->path, a->items,
+                     a->read, a->seen, a->found);
+    if (n < 0 || (size_t)n + 16 > size) { /* can't happen: every field is bounded */
+        free(t);
+        return NULL;
+    }
+    snprintf(t + n, size - (size_t)n, "check=%08x\n", book_save_check(t, (size_t)n));
     return t;
 }
 
 /**
  * @brief Read a gamebook's save file (the book must be open: nodes are saved by name).
- * @param a Out: the adventure; its chapter is -1 when there is no save.
+ * @param a Out: the adventure; its chapter is -1 when there is no save, or it isn't genuine (adv_read()).
  */
 static void adv_load(const Book *b, const char *book_path, Adventure *a) {
-    char path[1200], line[2200];
     memset(a, 0, sizeof(*a));
     a->book.chapter = -1;
     snprintf(a->book.path, sizeof(a->book.path), "%s", book_path);
-    adv_path(book_path, path, sizeof(path));
-    FILE *f = fopen(path, "r");
-    while (f && fgets(line, sizeof(line), f)) {
-        line[strcspn(line, "\r\n")] = '\0';
+    char *text = adv_read(book_path);
+    for (char *line = text, *next; line && *line; line = next) {
+        next = line + strcspn(line, "\n");
+        if (*next) *next++ = '\0';
         char *eq = strchr(line, '=');
         if (!eq) continue;
         *eq = '\0';
@@ -462,8 +504,11 @@ static void adv_load(const Book *b, const char *book_path, Adventure *a) {
         else if (!strcmp(line, "marks")) snprintf(a->marks, sizeof(a->marks), "%s", v);
         else if (!strcmp(line, "path")) snprintf(a->path, sizeof(a->path), "%s", v);
         else if (!strcmp(line, "items")) snprintf(a->items, sizeof(a->items), "%s", v);
+        else if (!strcmp(line, "read")) a->read = atoi(v);
+        else if (!strcmp(line, "seen")) snprintf(a->seen, sizeof(a->seen), "%s", v);
+        else if (!strcmp(line, "found")) snprintf(a->found, sizeof(a->found), "%s", v);
     }
-    if (f) fclose(f);
+    free(text);
     free(adv_loaded);
     adv_loaded = a->book.chapter >= 0 ? adv_to_text(b, a) : strdup("");
 }
@@ -791,6 +836,14 @@ static struct {
         int      path[CYOA_PATH_MAX]; /**< This run's decisions in order: node * CYOA_MAX_CHOICES + choice. */
         int      path_n;      /**< How many (the oldest drop out past CYOA_PATH_MAX). */
         char     items[CYOA_ITEMS_MAX]; /**< Items this run has ("give" / "take" events), names separated by ','. */
+        int      read;        /**< Decisions of this run taken after reading their page (dwell_read()). */
+        uint8_t *seen;        /**< One flag per node: special pages ever unlocked in this book. */
+        char     found[CYOA_ITEMS_MAX]; /**< Items ever found in this book, names separated by ','. */
+        Uint32   node_at;     /**< When the story reached the node on screen (dwell_start()). */
+        int      node_words;  /**< Words of that node. */
+        uint64_t key;         /**< The book's identity for NekoBit (book_fingerprint()). */
+        int32_t  size;        /**< The book's size for NekoBit (NB_RD_SIZE() of book_size()): every record's c. */
+        int      death_told;  /**< A death was reported to NekoBit since the book opened. */
     } adv;
     Counter  *counter;
 
@@ -952,11 +1005,11 @@ static const uint16_t *img_pixels_cb(void *ctx, const char *src, size_t len, int
     if (!d) return NULL;
     free(img_cache[slot].page.px);
     memset(&img_cache[slot], 0, sizeof(img_cache[slot]));
-#ifdef MIAREADER_TEST
+#ifdef NEKOREADER_TEST
     Uint64 t0 = SDL_GetPerformanceCounter();
 #endif
     int ok = image_decode((const uint8_t *)d, n, w, h, &img_cache[slot].page);
-#ifdef MIAREADER_TEST
+#ifdef NEKOREADER_TEST
     SDL_Log("picture %s: %zu bytes -> %dx%d in %.1f ms", key, n, img_cache[slot].page.bw, img_cache[slot].page.bh,
             (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency());
 #endif
@@ -1011,7 +1064,7 @@ static int counter_thread(void *arg) {
     rend_fonts_close(f);
     book_close(b);
     c->total = total;
-#ifdef MIAREADER_TEST
+#ifdef NEKOREADER_TEST
     SDL_Log("counted %d pages in %u ms", total, SDL_GetTicks() - c->started);
 #endif
     if (!SDL_AtomicGet(&c->cancel)) SDL_AtomicSet(&c->done, 1);
@@ -1083,15 +1136,17 @@ static int percent(void) {
 }
 
 /**
- * @brief The unlocked special pages of the open gamebook as text.
- * @param out Names separated by ','; "" when none.
+ * @brief Nodes of the open gamebook flagged in a per-node array (the special pages unlocked
+ *        in this run, or ever) as text.
+ * @param flags One flag per node, or NULL.
+ * @param out   Names separated by ','; "" when none.
  */
-static void unlocked_text(char *out, size_t size) {
+static void flags_text(const uint8_t *flags, char *out, size_t size) {
     size_t n = 0;
     out[0] = '\0';
-    for (int i = 0; app.adv.unlocked && i < book_chapter_count(app.book); i++) {
+    for (int i = 0; flags && i < book_chapter_count(app.book); i++) {
         const char *name = book_node_name(app.book, i);
-        if (!app.adv.unlocked[i] || !name || n + strlen(name) + 2 > size) continue;
+        if (!flags[i] || !name || n + strlen(name) + 2 > size) continue;
         n += (size_t)snprintf(out + n, size - n, "%s%s", n ? "," : "", name);
     }
 }
@@ -1150,6 +1205,8 @@ static int chapter_named(const char *name, size_t len) {
 /** @brief Fill the open gamebook's runtime adventure from a saved one (its arrays already allocated). */
 static void adv_restore(const Adventure *a) {
     snprintf(app.adv.items, sizeof(app.adv.items), "%s", a->items);
+    snprintf(app.adv.found, sizeof(app.adv.found), "%s", a->found);
+    app.adv.read = a->read;
     app.adv.decisions = a->decisions;
     app.adv.best = a->best;
     app.adv.path_n = 0;
@@ -1192,13 +1249,16 @@ static void remember(void) {
         a.book.offset = app.adv.ref_off;
     }
     snprintf(a.book.path, sizeof(a.book.path), "%s", app.book_path);
-    unlocked_text(a.unlocked, sizeof(a.unlocked));
+    flags_text(app.adv.unlocked, a.unlocked, sizeof(a.unlocked));
     a.decisions = app.adv.decisions;
     a.best = app.adv.best;
     victories_text(a.victories, sizeof(a.victories));
     marks_text(a.marks, sizeof(a.marks));
     path_text(a.path, sizeof(a.path));
     snprintf(a.items, sizeof(a.items), "%s", app.adv.items);
+    a.read = app.adv.read;
+    flags_text(app.adv.seen, a.seen, sizeof(a.seen));
+    snprintf(a.found, sizeof(a.found), "%s", app.adv.found);
     event_settle(&a);
     adv_save(app.book, &a);
 }
@@ -1336,10 +1396,124 @@ static void choice_reveal(void) {
     app.page_dirty = 1;
 }
 
-/** @brief Gamebook: mark the special pages that reaching a node unlocks. */
+/* ---- NekoBit: a gamebook's milestones, told to MinUI's companion -------------------------
+ * Facts only, through the journal (nekobit_events.h): an ending, the first death, a special
+ * page or an item found for the first time. minui decides what they are worth and pays each
+ * once, by its own ledger, so a deleted save or a copied book never pays twice. */
+
+#define DWELL_MS_PER_WORD 120   /**< 500 words a minute: faster than anyone reads, so only skipping fails... */
+#define DWELL_MIN_MS      2000  /**< ...with a floor for short pages and pictures... */
+#define DWELL_MAX_MS      25000 /**< ...and a ceiling for long ones. */
+
+/** @brief A key for one node of the open book (an ending, a special page): the book and the node's name. */
+static uint64_t nb_node_key(int chapter) { return NB_keyStr(app.adv.key, book_node_name(app.book, chapter)); }
+
+/**
+ * @brief Tell NekoBit about a milestone of the open gamebook; its banner names the book.
+ *        Every record carries the book's size (c), for minui's rules on small books.
+ *        Nothing shows here: the event screen's trophy pill is the feedback.
+ * @return 1 when the record was written.
+ */
+static int nb_tell(int kind, uint64_t key, int a, int b) {
+    return !NB_report(NB_APP_READER, kind, key, a, b, app.adv.size, book_title(app.book));
+}
+
+/** @brief Words of a Doc's text, pictures' paths left out (paragraphs of BLK_IMAGE / BLK_FIGURE). */
+static int doc_words(const Doc *d) {
+    int words = 0, in_word = 0, kind = BLK_P;
+    for (size_t i = 0; d->text && i < d->len; i++) {
+        uint8_t c = (uint8_t)d->text[i];
+        if (c >= DOC_BLOCK && c < DOC_BLOCK + BLK_COUNT) {
+            kind = c - DOC_BLOCK;
+            in_word = 0;
+        } else if (c > DOC_STYLE + STYLE_COUNT - 1 && c <= ' ') {
+            in_word = 0; /* a space or a line break (style switches don't end a word) */
+        } else if (c > ' ' && kind != BLK_IMAGE && kind != BLK_FIGURE && !in_word) {
+            words++;
+            in_word = 1;
+        }
+    }
+    return words;
+}
+
+/** @brief The story has just reached the node on screen: the time its page is read from starts now. */
+static void dwell_start(void) {
+    app.adv.node_at = SDL_GetTicks();
+    app.adv.node_words = doc_words(&app.doc);
+}
+
+/**
+ * @brief The node on screen has been read, not skimmed: it stayed long enough for its words
+ *        (DWELL_MS_PER_WORD each, between DWELL_MIN_MS and DWELL_MAX_MS). Only decisions
+ *        taken after reading count toward an ending's reward.
+ */
+static int dwell_read(void) {
+    long need = (long)app.adv.node_words * DWELL_MS_PER_WORD;
+    need = need < DWELL_MIN_MS ? DWELL_MIN_MS : need > DWELL_MAX_MS ? DWELL_MAX_MS : need;
+    return (long)(SDL_GetTicks() - app.adv.node_at) >= need;
+}
+
+/** @brief Is a name in a list of names separated by ','? */
+static int name_listed(const char *list, const char *name, size_t len) {
+    for (const char *p = list; *p;) {
+        size_t n = strcspn(p, ",");
+        if (n == len && !memcmp(p, name, len)) return 1;
+        p += n + (p[n] == ',');
+    }
+    return 0;
+}
+
+/** @brief Set the flag of each node named in a list (names separated by ','). */
+static void flags_restore(uint8_t *flags, const char *names) {
+    for (int i = 0; flags && i < book_chapter_count(app.book); i++) {
+        const char *name = book_node_name(app.book, i);
+        if (name && name_listed(names, name, strlen(name))) flags[i] = 1;
+    }
+}
+
+/** @brief A special page unlocked for the first time in this book: the page, and how many of the book's are found. */
+static void nb_page(int chapter) {
+    nb_tell(NB_RD_PAGE, nb_node_key(chapter), 0, 0);
+    int seen = 0, total = 0;
+    for (int i = 0; i < book_chapter_count(app.book); i++)
+        if (book_special_locked(app.book, i)) {
+            total++;
+            seen += app.adv.seen[i] != 0;
+        }
+    nb_tell(NB_RD_PAGES, app.adv.key, seen, total);
+}
+
+/** @brief After a "give": each item this book never gave before joins its found list and is reported with its count. */
+static void nb_items(void) {
+    for (const char *p = app.adv.items; *p;) {
+        size_t len = strcspn(p, ","), n = strlen(app.adv.found);
+        if (len && !name_listed(app.adv.found, p, len) && n + len + 2 <= sizeof(app.adv.found)) {
+            snprintf(app.adv.found + n, sizeof(app.adv.found) - n, "%s%.*s", n ? "," : "", (int)len, p);
+            int count = 1;
+            for (const char *q = app.adv.found; (q = strchr(q, ',')); q++) count++;
+            nb_tell(NB_RD_ITEM, app.adv.key, count, 0);
+        }
+        p += len + (p[len] == ',');
+    }
+}
+
+/** @brief Gamebook: mark the special pages that reaching a node unlocks (NekoBit hears of new ones). */
 static void visit(int chapter) {
-    for (int i = 0; app.adv.unlocked && i < book_chapter_count(app.book); i++)
-        if (book_special_unlocked_by(app.book, i, chapter)) app.adv.unlocked[i] = 1;
+    for (int i = 0; app.adv.unlocked && i < book_chapter_count(app.book); i++) {
+        if (!book_special_unlocked_by(app.book, i, chapter)) continue;
+        app.adv.unlocked[i] = 1;
+        if (app.adv.seen && !app.adv.seen[i]) { /* the first time in this book: NekoBit hears of it */
+            app.adv.seen[i] = 1;
+            nb_page(i);
+        }
+    }
+}
+
+/** @brief Gamebook: the story goes on to a node (its special pages unlock, its reading time starts). */
+static void arrive(int chapter) {
+    if (!open_chapter(chapter, 0)) return;
+    visit(chapter);
+    dwell_start();
 }
 
 /** @brief Gamebook: leave a special page for the place in the story it was opened from. */
@@ -1419,7 +1593,8 @@ static int event_score(void) { return event.dots * 10 + event.points; }
 
 /**
  * @brief Show an event: its picture, title and the run's progress; the victory
- *        ending and the best score are recorded now.
+ *        ending and the best score are recorded now, and NekoBit hears of a victory
+ *        this save hasn't found yet or the first death since the book opened.
  * @param name Event name (the node's "event").
  * @param then Where A goes after it: a chapter, or -1 to start again.
  */
@@ -1438,10 +1613,20 @@ static void event_start(const char *name, int then) {
     }
     event.from = app.chapter;
     event.then = then;
+    int fresh = event.outcome == EVENT_VICTORY && app.adv.victory && app.adv.victory[event.from] < 0;
     int score = event_score();
     if (event.outcome == EVENT_VICTORY && app.adv.victory && score > app.adv.victory[event.from])
         app.adv.victory[event.from] = score;
     if (score > app.adv.best) app.adv.best = score;
+    /* every victory: NekoBit pays an ending once, and only once reached reading (minui's rules), so a
+     * skimmed first run doesn't use it up; a fresh one also moves the book's victories forward */
+    if (event.outcome == EVENT_VICTORY) nb_tell(NB_RD_ENDING, nb_node_key(event.from), app.adv.read, NB_RD_BOOK32(app.adv.key));
+    if (fresh) {
+        int found, total, sum;
+        good_endings(&found, &total, &sum);
+        nb_tell(NB_RD_VICTORIES, app.adv.key, found, total);
+    } else if (event.outcome == EVENT_DEATH && !app.adv.death_told) /* NekoBit pays a book's first death only */
+        app.adv.death_told = nb_tell(NB_RD_DEATH, app.adv.key, 0, 0);
 
     /* one of its own pictures, else one of the built-in ones: at random */
     int c = book_event_chapter(app.book, name), w = 0, h = 0, inv = 1, arts = book_node_art_count(app.book, c);
@@ -1488,11 +1673,12 @@ static void event_settle(Adventure *a) {
     if (event.then >= 0) {
         visit(event.then); /* the special pages it unlocks, as A would */
         a->book.chapter = event.then;
-        unlocked_text(a->unlocked, sizeof(a->unlocked));
+        flags_text(app.adv.unlocked, a->unlocked, sizeof(a->unlocked));
+        flags_text(app.adv.seen, a->seen, sizeof(a->seen)); /* and the pages it unlocks for the first time */
         snprintf(a->items, sizeof(a->items), "%s", app.adv.items);
     } else {
         a->book.chapter = book_story_start(app.book);
-        a->decisions = 0;
+        a->decisions = a->read = 0;
         a->unlocked[0] = '\0';
         a->path[0] = '\0';
         a->items[0] = '\0';
@@ -1504,12 +1690,11 @@ static void adventure_restart(void) {
     event_end();
     reveal.active = 0;
     app.adv.ref_from = -1;
-    app.adv.decisions = 0;
+    app.adv.decisions = app.adv.read = 0;
     app.adv.path_n = 0;
     app.adv.items[0] = '\0';
     if (app.adv.unlocked) memset(app.adv.unlocked, 0, (size_t)book_chapter_count(app.book));
-    int start = book_story_start(app.book);
-    if (open_chapter(start, 0)) visit(start);
+    arrive(book_story_start(app.book));
 }
 
 /** @brief A on the event screen: on to where the story goes, or start again after an ending. */
@@ -1517,7 +1702,7 @@ static void event_continue(void) {
     int to = event.then;
     event_end();
     if (to < 0) adventure_restart();
-    else if (open_chapter(to, 0)) visit(to);
+    else arrive(to);
     app.page_dirty = app.dirty = 1;
 }
 
@@ -1546,7 +1731,11 @@ static void reveal_choices(void) {
     app.dirty = 1;
 }
 
-/** @brief Gamebook: follow the selected choice (always forward: there is no way back). */
+/**
+ * @brief Gamebook: follow the selected choice (always forward: there is no way back).
+ *        A real decision counts as read when its page stayed long enough (dwell_read());
+ *        items given for the first time in this book are reported to NekoBit.
+ */
 static void follow_choice(void) {
     if (app.adv.ref_from >= 0) {
         story_return();
@@ -1558,15 +1747,17 @@ static void follow_choice(void) {
     int to = targets[app.choice];
     if (n > 1) { /* a real decision: one more dot, and a step on the contents' trail */
         app.adv.decisions++;
+        app.adv.read += dwell_read(); /* NekoBit: taken after reading its page, not skimming it */
         path_add(app.chapter, app.choice);
     }
     const char *ev = book_node_event(app.book, app.chapter);
     int kind = book_event_item_kind(app.book, ev); /* "give" / "take": the page's items; nothing changed, no screen */
     if (kind && !book_node_apply_items(app.book, app.chapter, kind > 0, app.adv.items, sizeof(app.adv.items))) ev = NULL;
     else if (kind) ev = book_item_event(app.book, app.chapter, ev); /* the book's own screen for the item, if any */
+    if (kind > 0 && ev) nb_items();
     if (ev) event_start(ev, to); /* the event first, then on (an ending: start again) */
     else if (to < 0) adventure_restart();
-    else if (open_chapter(to, 0)) visit(to);
+    else arrive(to);
 }
 
 /**
@@ -1645,11 +1836,11 @@ static float pan_max_y(void) { return app.cp.dh > SCREEN_H ? (float)(app.cp.dh -
 static void comic_show(int page, int at_end) {
     comic_free_page();
     ComicPage p;
-#ifdef MIAREADER_TEST
+#ifdef NEKOREADER_TEST
     Uint64 t0 = SDL_GetPerformanceCounter();
 #endif
     int ok = comic_load(app.comic, page, (ComicFit)app.cfit, SCREEN_W, SCREEN_H, &p);
-#ifdef MIAREADER_TEST
+#ifdef NEKOREADER_TEST
     SDL_Log("comic page %d: %.1f ms, stored %dx%d, shown %dx%d", page + 1,
             (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency(), p.bw, p.bh, p.dw, p.dh);
 #endif
@@ -1694,11 +1885,13 @@ static void close_book(void) {
     free(app.adv.unlocked);
     free(app.adv.victory);
     free(app.adv.marks);
-    app.adv.unlocked = app.adv.marks = NULL;
+    free(app.adv.seen);
+    app.adv.unlocked = app.adv.marks = app.adv.seen = NULL;
     app.adv.victory = NULL;
     app.adv.ref_from = -1;
     app.adv.path_n = 0;
-    app.adv.items[0] = '\0';
+    app.adv.items[0] = app.adv.found[0] = '\0';
+    app.adv.read = app.adv.death_told = 0;
     event_end();
     reveal.active = 0;
     SND_quit();
@@ -1788,20 +1981,21 @@ static void open_book(const char *book) {
         app.adv.unlocked = calloc((size_t)n, 1);
         app.adv.victory = malloc((size_t)n * sizeof(int));
         app.adv.marks = calloc((size_t)n * CYOA_MAX_CHOICES, 1);
-        if (!app.adv.unlocked || !app.adv.victory || !app.adv.marks) {
+        app.adv.seen = calloc((size_t)n, 1);
+        if (!app.adv.unlocked || !app.adv.victory || !app.adv.marks || !app.adv.seen) {
             close_book();
             show_error(S_CANT_OPEN);
             return;
         }
         for (int i = 0; i < n; i++) app.adv.victory[i] = -1;
         adv_restore(&saved);
+        app.adv.key = book_fingerprint(app.book);
+        int nodes, words;
+        book_size(app.book, &nodes, &words);
+        app.adv.size = NB_RD_SIZE(nodes, words);
         if (cfg.sound && SND_init()) SND_setEnabled(1); /* the audio device is open only while a gamebook is */
-        for (int i = 0; p && i < n; i++) {
-            const char *name = book_node_name(app.book, i), *u = saved.unlocked;
-            size_t len = strlen(name);
-            for (const char *at = strstr(u, name); at; at = strstr(at + 1, name))
-                if ((at == u || at[-1] == ',') && (at[len] == ',' || !at[len])) app.adv.unlocked[i] = 1;
-        }
+        if (p) flags_restore(app.adv.unlocked, saved.unlocked);
+        flags_restore(app.adv.seen, saved.seen);
     }
     int ok = p && open_chapter(p->chapter, p->offset);
     if (!ok) {
@@ -1814,6 +2008,7 @@ static void open_book(const char *book) {
         show_error(S_CANT_OPEN);
         return;
     }
+    if (book_fmt(app.book) == FMT_CYOA) dwell_start(); /* a page read before closing the book is read again */
     counter_start();
     app.screen = SCR_READER;
     app.overlay = OV_NONE;
@@ -2165,7 +2360,7 @@ static void event_compose(Uint32 now) {
 
 /** @brief Compose the text page (or the event screen) and upload it into the texture not used by the last frame. */
 static void page_upload(void) {
-#ifdef MIAREADER_TEST
+#ifdef NEKOREADER_TEST
     Uint64 t0 = SDL_GetPerformanceCounter();
 #endif
     app.page_cur ^= 1;
@@ -2174,7 +2369,7 @@ static void page_upload(void) {
         SDL_UpdateTexture(app.page_tex[app.page_cur], NULL, app.pixels, SCREEN_W * 4);
     } else page_compose(app.top, choices_visible() ? app.choice : -1, app.page_cur);
     app.page_dirty = 0;
-#ifdef MIAREADER_TEST
+#ifdef NEKOREADER_TEST
     SDL_Log("page: %.1f ms", (SDL_GetPerformanceCounter() - t0) * 1000.0 / SDL_GetPerformanceFrequency());
 #endif
 }
@@ -2819,6 +3014,152 @@ static void fade_out(void) {
     }
 }
 
+/* ---- NekoBit's view of the gamebooks, for its "find a new ending" missions ---- */
+
+/** A growing text. */
+typedef struct {
+    char  *buf;
+    size_t len, cap;
+} NbText;
+
+/** @brief Append a line to a growing text (left out when memory runs out). */
+static void nb_text_put(NbText *t, const char *s) {
+    size_t n = strlen(s);
+    if (t->len + n + 1 > t->cap) {
+        size_t cap = (t->len + n + 1) * 2;
+        char *b = realloc(t->buf, cap);
+        if (!b) return;
+        t->buf = b;
+        t->cap = cap;
+    }
+    memcpy(t->buf + t->len, s, n + 1);
+    t->len += n;
+}
+
+/**
+ * @brief A gamebook's line in the last NB_SD_READER_BOOKS, if the book hasn't changed since.
+ * @param old   That file's text.
+ * @param path  The book's path.
+ * @param mtime Its modification time now.
+ * @param bytes Its size now.
+ * @return The start of its line, or NULL (not there, or the book changed).
+ */
+static const char *nb_books_cached(const char *old, const char *path, long long mtime, long long bytes) {
+    size_t path_len = strlen(path);
+    for (const char *line = old; *line;) {
+        size_t len = strcspn(line, "\n");
+        const char *p = memchr(line, '\t', len);
+        if (p) {
+            p++;
+            const char *end = memchr(p, '\t', len - (size_t)(p - line));
+            size_t n = end ? (size_t)(end - p) : len - (size_t)(p - line);
+            unsigned long long key;
+            int size, endings, found;
+            long long m, b;
+            if (n == path_len && !memcmp(p, path, n) &&
+                sscanf(line, "%llx %d %d %d %lld %lld", &key, &size, &endings, &found, &m, &b) == 6 && m == mtime && b == bytes)
+                return line;
+        }
+        line += len + (line[len] == '\n');
+    }
+    return NULL;
+}
+
+/**
+ * @brief One gamebook's line for NB_SD_READER_BOOKS: its key, size and victory endings (from
+ *        the last file when the book is unchanged, else from the book itself), and how many
+ *        of them its save has reached.
+ * @param t    Where the line goes.
+ * @param old  The last file's text ("" when none).
+ * @param path The book.
+ */
+static void nb_books_add(NbText *t, const char *old, const char *path) {
+    struct stat st;
+    if (stat(path, &st)) return;
+    unsigned long long key = 0;
+    int size = 0, endings = 0, found = 0;
+    char title[NB_EVENT_LABEL] = "";
+    const char *cached = nb_books_cached(old, path, (long long)st.st_mtime, (long long)st.st_size);
+    if (cached) {
+        sscanf(cached, "%llx %d %d", &key, &size, &endings);
+        const char *p = strchr(cached, '\t');
+        p = p ? strchr(p + 1, '\t') : NULL;
+        if (p) snprintf(title, sizeof(title), "%.*s", (int)strcspn(p + 1, "\n"), p + 1);
+    } else {
+        const char *err;
+        Book *b = book_open(path, &err);
+        if (!b) return;
+        int nodes, words;
+        key = book_fingerprint(b);
+        book_size(b, &nodes, &words);
+        size = NB_RD_SIZE(nodes, words);
+        endings = victory_endings(b);
+        snprintf(title, sizeof(title), "%s", book_title(b));
+        book_close(b);
+    }
+    for (char *c = title; *c; c++)
+        if (*c == '\t' || *c == '\n' || *c == '\r') *c = ' ';
+    char *text = adv_read(path); /* victories=node:score,... */
+    for (char *line = text; line && *line; line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != '\0'))
+        if (!strncmp(line, "victories=", 10))
+            for (const char *p = line + 10; (p = strpbrk(p, ":\n")) && *p == ':'; p++) found++;
+    free(text);
+    char line[1600];
+    snprintf(line, sizeof(line), "%016llx %d %d %d %lld %lld\t%s\t%s\n", key, size, endings, found,
+             (long long)st.st_mtime, (long long)st.st_size, path, title);
+    nb_text_put(t, line);
+}
+
+/** @brief Every gamebook under a folder (and its subfolders, a few levels down), in name order. */
+static void nb_books_walk(NbText *t, const char *old, const char *dir, int depth) {
+    struct dirent **list;
+    int n = scandir(dir, &list, NULL, alphasort);
+    for (int i = 0; i < n; i++) {
+        const char *name = list[i]->d_name;
+        char path[1100];
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        if (name[0] != '.' && !stat(path, &st)) {
+            if (S_ISDIR(st.st_mode)) {
+                if (depth < 4) nb_books_walk(t, old, path, depth + 1);
+            } else if (book_format(name) == FMT_CYOA)
+                nb_books_add(t, old, path);
+        }
+        free(list[i]);
+    }
+    if (n >= 0) free(list);
+}
+
+/**
+ * @brief Tell NekoBit which gamebooks still have endings to find (NB_SD_READER_BOOKS): on
+ *        exit, written only when it changed. Books unchanged since the last time aren't opened.
+ */
+static void nb_books_save(void) {
+    FILE *f = fopen(NB_SD_READER_BOOKS, "rb");
+    char *old = NULL;
+    size_t old_len = 0;
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        rewind(f);
+        if (n > 0 && n < (1 << 20) && (old = malloc((size_t)n + 1))) old_len = fread(old, 1, (size_t)n, f);
+        fclose(f);
+    }
+    if (old) old[old_len] = '\0';
+    NbText t = { 0 };
+    nb_books_walk(&t, old ? old : "", books_dir, 0);
+    const char *now = t.buf ? t.buf : "";
+    if (strcmp(now, old ? old : "")) { /* also when every book went: an empty list */
+        mkdir(SDCARD_PATH, 0755); /* there already on the console; test builds use a folder in /tmp */
+        mkdir(SDCARD_PATH "/Profile", 0755);
+        mkdir(SHARED_USERDATA_PATH, 0755);
+        mkdir(NB_SD_DIR, 0755);
+        if (NB_writeFile(NB_SD_READER_BOOKS, now, t.len, 1)) SDL_Log("NekoBit: %s not written", NB_SD_READER_BOOKS);
+    }
+    free(t.buf);
+    free(old);
+}
+
 /**
  * @brief Save everything that changed (one write each, only if needed).
  * @param resume 1 = leaving with a book open on a power-off or a signal: the
@@ -2828,6 +3169,7 @@ static void save_all(int resume) {
     cfg.resume = resume && book_is_open();
     if (book_is_open()) remember();
     cfg_save();
+    nb_books_save();
     brightness_quit();
 }
 
@@ -2843,7 +3185,7 @@ static void power_off(void) {
     app.overlay = OV_NONE;
     draw();
     SDL_RenderPresent(renderer);
-#if defined(RG35XX) && !defined(MIAREADER_TEST)
+#if defined(RG35XX) && !defined(NEKOREADER_TEST)
     NB_flushToCard();
     if (system("sync") != 0) SDL_Log("sync failed");
     SDL_Delay(2000);
@@ -2994,9 +3336,9 @@ static void handle_event(const SDL_Event *e) {
     }
 }
 
-#ifdef MIAREADER_TEST
+#ifdef NEKOREADER_TEST
 /**
- * @brief Test-only scripted input: MIAREADER_SCRIPT holds space-separated
+ * @brief Test-only scripted input: NEKOREADER_SCRIPT holds space-separated
  *        steps: button names (UP DOWN LEFT RIGHT A B X Y L1 R1 SELECT START MENU),
  *        a name with "+" / "-" to only press / release it (holds), "wait=<ms>",
  *        "count" (wait for the page counter), "shot=<file.bmp>", "stat" (log
@@ -3014,7 +3356,7 @@ static int test_step(void) {
     test_idle = (int32_t)(SDL_GetTicks() - wait_until) < 0;
     if (!started) {
         started = 1;
-        const char *env = getenv("MIAREADER_SCRIPT");
+        const char *env = getenv("NEKOREADER_SCRIPT");
         next = env ? strdup(env) : NULL;
     }
     if (!next || test_idle) return next != NULL;
@@ -3066,8 +3408,8 @@ static int test_step(void) {
 
 /**
  * @brief Entry point. Data (fonts/, themes/) is found next to the executable.
- *        Environment: MIAREADER_BOOKS (library folder), MIAREADER_DATA (folder
- *        for miareader.cfg), both for tests.
+ *        Environment: NEKOREADER_BOOKS (library folder), NEKOREADER_DATA (folder
+ *        for nekoreader.cfg), both for tests.
  */
 int main(int argc, char **argv) {
     (void)argc;
@@ -3087,10 +3429,10 @@ int main(int argc, char **argv) {
     char *bp = SDL_GetBasePath();
     snprintf(base_dir, sizeof(base_dir), "%s", bp ? bp : "./");
     SDL_free(bp);
-    const char *env = getenv("MIAREADER_DATA");
+    const char *env = getenv("NEKOREADER_DATA");
     snprintf(data_dir, sizeof(data_dir), "%s%s", env ? env : base_dir, env && env[strlen(env) - 1] != '/' ? "/" : "");
-    snprintf(cfg_path, sizeof(cfg_path), "%smiareader.cfg", data_dir);
-    env = getenv("MIAREADER_BOOKS");
+    snprintf(cfg_path, sizeof(cfg_path), "%snekoreader.cfg", data_dir);
+    env = getenv("NEKOREADER_BOOKS");
 #ifdef BOOKS_DIR
     snprintf(books_dir, sizeof(books_dir), "%s", env ? env : BOOKS_DIR);
 #else
@@ -3115,7 +3457,7 @@ int main(int argc, char **argv) {
     Uint32 wflags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN;
 #endif
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1"); /* comic pages the GPU scales up are filtered */
-    SDL_Window *win = SDL_CreateWindow("MiaReader", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SCREEN_W,
+    SDL_Window *win = SDL_CreateWindow("NekoReader", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SCREEN_W,
                                        SCREEN_H, wflags);
     if (!win) {
         fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
@@ -3181,7 +3523,7 @@ int main(int argc, char **argv) {
             draw();
             SDL_RenderPresent(renderer);
         }
-#ifdef MIAREADER_TEST
+#ifdef NEKOREADER_TEST
         static int scripted = 1;
         if (scripted) scripted = test_step();
 #endif

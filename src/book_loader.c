@@ -1033,6 +1033,10 @@ const char *book_special_title(const Book *b, int chapter) {
     return !strcmp(type, "special") ? json_str(node, "title", b->nodes[chapter].name) : NULL;
 }
 
+int book_special_locked(const Book *b, int chapter) {
+    return book_special_title(b, chapter) && json_get(b->nodes[chapter].node, "unlocked_by");
+}
+
 int book_special_unlocked_by(const Book *b, int special, int visited) {
     if (!book_special_title(b, special) || visited < 0 || visited >= b->chapters) return 0;
     return json_names(json_get(b->nodes[special].node, "unlocked_by"), b->nodes[visited].name);
@@ -1442,6 +1446,75 @@ void book_close(Book *b) {
 }
 
 const char *book_title(const Book *b) { return b->title; }
+
+/** @brief FNV-1a 64 of a string after h, then a separator (so "ab"+"c" and "a"+"bc" differ). */
+static uint64_t fnv64_str(uint64_t h, const char *s) {
+    for (const uint8_t *p = (const uint8_t *)(s ? s : ""); *p; p++) h = (h ^ *p) * 0x100000001b3ull;
+    return (h ^ 0x1f) * 0x100000001b3ull;
+}
+
+/** @brief SplitMix64's finaliser: every bit of the input moves every bit of the output. */
+static uint64_t mix64(uint64_t z) {
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+#define FP_SEED 0xcbf29ce484222325ull
+
+uint64_t book_fingerprint(const Book *b) {
+    if (!b || b->fmt != FMT_CYOA) return 0;
+    /* the sample: the story pages whose mixed name hashes are lowest, kept sorted by that hash */
+    uint64_t best_h[BOOK_SAMPLE];
+    int best[BOOK_SAMPLE], n = 0;
+    for (int i = 0; i < b->chapters; i++) {
+        if (*json_str(b->nodes[i].node, "type", "")) continue; /* special pages and event nodes */
+        uint64_t h = mix64(fnv64_str(fnv64_str(FP_SEED, "NekoReader book 1"), b->nodes[i].name));
+        int at = n < BOOK_SAMPLE ? n++ : BOOK_SAMPLE;
+        if (at == BOOK_SAMPLE && h >= best_h[BOOK_SAMPLE - 1]) continue;
+        if (at == BOOK_SAMPLE) at = BOOK_SAMPLE - 1;
+        for (; at > 0 && best_h[at - 1] > h; at--) {
+            best_h[at] = best_h[at - 1];
+            best[at] = best[at - 1];
+        }
+        best_h[at] = h;
+        best[at] = i;
+    }
+    /* each sampled page: its name, its event and where its choices lead (not its text or labels) */
+    uint64_t f = FP_SEED;
+    for (int k = 0; k < n; k++) {
+        const JsonValue *node = b->nodes[best[k]].node, *choices = json_get(node, "choices");
+        f = fnv64_str(f, b->nodes[best[k]].name);
+        f = fnv64_str(f, json_str(node, "event", ""));
+        for (const JsonValue *c = choices && choices->type == JSON_ARRAY ? choices->child : NULL; c; c = c->next)
+            f = fnv64_str(f, json_str(c, "target", ""));
+        f = fnv64_str(f, ""); /* the end of its choices */
+    }
+    return mix64(f);
+}
+
+void book_size(const Book *b, int *nodes, int *words) {
+    *nodes = *words = 0;
+    if (!b || b->fmt != FMT_CYOA) return;
+    for (int i = 0; i < b->chapters; i++) {
+        if (*json_str(b->nodes[i].node, "type", "")) continue; /* special pages and event nodes */
+        ++*nodes;
+        int in_word = 0;
+        for (const char *p = json_str(b->nodes[i].node, "text", ""); *p; p++) {
+            int space = *p == ' ' || *p == '\n' || *p == '\t' || *p == '\r';
+            *words += !space && !in_word;
+            in_word = !space;
+        }
+    }
+}
+
+uint32_t book_save_check(const char *text, size_t len) {
+    static const char salt[] = "NekoReader save 1";
+    uint32_t sum = 2166136261u;
+    for (size_t i = 0; i < sizeof(salt) - 1; i++) sum = (sum ^ (uint8_t)salt[i]) * 16777619u;
+    for (size_t i = 0; i < len; i++) sum = (sum ^ (uint8_t)text[i]) * 16777619u;
+    return sum;
+}
 
 BookFormat book_fmt(const Book *b) { return b->fmt; }
 

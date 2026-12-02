@@ -1,6 +1,6 @@
 # Build output (host + device)
 build/
-/miareader
+/nekoreader
 *.o
 *.d
 # Test library: large, copyrighted books and comics

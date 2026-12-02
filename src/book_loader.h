@@ -117,7 +117,39 @@ int book_load_chapter(Book *b, int chapter, Doc *out);
  */
 #define CYOA_FORMAT_VERSION 1                            /**< Newest .cyoa format this build reads. */
 #define CYOA_FEATURES "special_pages events images vector_art plates items" /**< Tags it supports. */
-#define BOOK_ERR_NEWER "Needs a newer MiaReader: "      /**< Prefix of book_open()'s error then. */
+#define BOOK_ERR_NEWER "Needs a newer NekoReader: "      /**< Prefix of book_open()'s error then. */
+
+#define BOOK_SAMPLE 4 /**< Story pages book_fingerprint() samples. */
+
+/**
+ * @brief A gamebook's identity from its structure, never its metadata or file name: the
+ *        BOOK_SAMPLE story pages (not special pages, not event nodes) whose names hash
+ *        lowest are sampled, and their names, events and where their choices lead are
+ *        hashed. Editing the title, author, language or any text, renaming the file, or
+ *        adding a page that doesn't land in the sample keeps the same identity.
+ * @return The identity, or 0 when b isn't a gamebook.
+ */
+uint64_t book_fingerprint(const Book *b);
+
+/**
+ * @brief A gamebook's size, for NekoBit (NB_RD_SIZE): its story pages (as
+ *        book_fingerprint() counts them) and the words of their text.
+ * @param b     The book.
+ * @param nodes Out: story pages (0 when b isn't a gamebook).
+ * @param words Out: words of their text, split at blanks.
+ */
+void book_size(const Book *b, int *nodes, int *words);
+
+/**
+ * @brief The signature of a gamebook save's text: FNV-1a 32 over a salt and the text.
+ *        NekoReader writes it as the save's last line ("check=%08x") and ignores a save
+ *        whose line doesn't match, so a save edited by hand is never believed; the
+ *        eVenture reader core writes and checks the same line.
+ * @param text The save's text before its check line.
+ * @param len  Its length.
+ * @return The value the check line must hold.
+ */
+uint32_t book_save_check(const char *text, size_t len);
 
 /** @brief Chapter of the start node (0 for other formats). */
 int book_start_chapter(const Book *b);
@@ -221,6 +253,9 @@ void book_set_restart_label(const char *label);
 
 /** @brief Title of a special page, or NULL for a story node (and other formats). */
 const char *book_special_title(const Book *b, int chapter);
+
+/** @brief Is a chapter a special page that the story has to unlock ("unlocked_by")? */
+int book_special_locked(const Book *b, int chapter);
 
 /** @brief Does reaching node visited unlock the special page special ("unlocked_by")? */
 int book_special_unlocked_by(const Book *b, int special, int visited);

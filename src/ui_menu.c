@@ -2,7 +2,7 @@
  * @file ui_menu.c
  * @brief MinUI-style drawing (see ui_menu.h). The widgets follow MinUI's
  *        GFX_blitPill / GFX_blitButtonGroup / list rendering and minarch's
- *        options list, as in MiaChess's ui.c.
+ *        options list, as in NekoChess's ui.c.
  */
 #define _POSIX_C_SOURCE 200809L
 #include "ui_menu.h"
@@ -443,7 +443,7 @@ static void list_rows(const ListView *v, int y0, int right) {
 void ui_draw_main(const ListView *v) {
     ui_clear();
     list_rows(v, PADDING, SCREEN_W - PADDING);
-    /* the right side: the logo and the name, as MiaChess (a MinUI thumbnail) */
+    /* the right side: the logo and the name, as NekoChess (a MinUI thumbnail) */
     int cx = SCREEN_W - PADDING - 30 - LOGO_W / 2;
     const int ly = 70;
     int widest = 0; /* a long row (Spanish labels) nudges the logo right, never past the margin */
@@ -454,8 +454,8 @@ void ui_draw_main(const ListView *v) {
     if (widest + 12 > cx - LOGO_W / 2) cx = widest + 12 + LOGO_W / 2;
     if (cx > SCREEN_W - PADDING - LOGO_W / 2) cx = SCREEN_W - PADDING - LOGO_W / 2;
     if (logo_tex) SDL_RenderCopy(ren, logo_tex, NULL, &(SDL_Rect){ cx - LOGO_W / 2, ly, LOGO_W, LOGO_H });
-    int tw = text_w(FONT_LARGE, "MiaReader");
-    text_vc(FONT_LARGE, "MiaReader", cx - tw / 2, ly + LOGO_H + 8 + 16, C_WHITE);
+    int tw = text_w(FONT_LARGE, "NekoReader");
+    text_vc(FONT_LARGE, "NekoReader", cx - tw / 2, ly + LOGO_H + 8 + 16, C_WHITE);
     button_group(v->hints_left, 0);
     button_group(v->hints, 1);
 }

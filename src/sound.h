@@ -1,6 +1,6 @@
 /**
  * @file sound.h
- * @brief Gamebook sounds: MiaChess's procedural sine synthesizer (no sample
+ * @brief Gamebook sounds: NekoChess's procedural sine synthesizer (no sample
  *        files, no SDL_mixer). Built-in effects, plus the note lists authors
  *        give their events ("sound": [[hz, end_hz, ms], ...]).
  */
@@ -12,9 +12,9 @@
 /** Built-in effects (1-based: 0 means "nothing requested"). */
 typedef enum {
     SFX_NONE = 0,
-    SFX_MOVE,    /**< Another choice selected: MiaChess's wooden "pok" of a piece placed. */
+    SFX_MOVE,    /**< Another choice selected: NekoChess's wooden "pok" of a piece placed. */
     SFX_DEATH,   /**< A death: slow descending glides, ending a tritone down. */
-    SFX_WIN,     /**< A victory: MiaChess's winning arpeggio. */
+    SFX_WIN,     /**< A victory: NekoChess's winning arpeggio. */
     SFX_COUNT
 } SfxId;
 

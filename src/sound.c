@@ -1,6 +1,6 @@
 /**
  * @file sound.c
- * @brief Gamebook sounds (see sound.h): MiaChess's synthesizer.
+ * @brief Gamebook sounds (see sound.h): NekoChess's synthesizer.
  *
  * One voice plays a sequence of notes. Each note is a sine from a 256-entry
  * table driven by a 32-bit phase accumulator, so pitch and timing are right at

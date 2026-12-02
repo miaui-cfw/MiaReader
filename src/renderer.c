@@ -602,7 +602,7 @@ static void draw_run(RendFonts *f, const char *s, const char *e, int kind, int s
     }
 }
 
-/* ---- gamebook icons and shapes: MiaChess's signed-distance drawing ---- */
+/* ---- gamebook icons and shapes: NekoChess's signed-distance drawing ---- */
 
 /** @brief Signed distance to a circle. */
 static float sd_circle(float px, float py, float cx, float cy, float r) { return hypotf(px - cx, py - cy) - r; }
